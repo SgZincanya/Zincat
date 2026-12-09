@@ -1,5 +1,10 @@
 # Changes
 
+## 2.13.3
+
+- Preserve Modular Avatar MMD padding layers through upload cleanup and correct generated FX layer ordering.
+- Allow CAU queue handoff to disable Play Mode thumbnail capture after explicit confirmation.
+
 ## 2.13.2
 
 - Update wardrobe outfit parameter generation and default outfit selection during avatar builds.

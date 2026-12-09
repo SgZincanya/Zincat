@@ -238,8 +238,7 @@ namespace Zincat.AvatarSplitTest
             CauBatchQueue.Validate(entries);
             var groups = entries.Select(e => e.Group(e.Plan())).ToArray();
             if (groups.Length == 0) throw new InvalidOperationException("请至少勾选一个要上传的分组。");
-            if ((bool)Type("Preferences").GetProperty("TakeThumbnailInPlaymodeByDefault", Fields).GetValue(null))
-                throw new InvalidOperationException("请在 CAU 关闭“默认在运行模式拍摄封面”后再交接；本扩展不会进入运行模式。");
+            var playModeThumbnail = Type("Preferences").GetProperty("TakeThumbnailInPlaymodeByDefault", Fields);
             var plans = entries.Select(e => e.Plan()).ToArray();
             var avatars = new List<GameObject>();
             foreach (var group in groups)
@@ -253,9 +252,21 @@ namespace Zincat.AvatarSplitTest
             }
             if (groups.Where(g => !string.IsNullOrEmpty(g.blueprintId)).GroupBy(g => g.blueprintId).Any(g => g.Count() > 1))
                 throw new InvalidOperationException("分组蓝图号重复，已停止。");
-            if (!EditorUtility.DisplayDialog("准备交给 CAU", "仅将勾选的分组按以下顺序加入 CAU（Windows）：\n\n" +
-                string.Join("\n", groups.Select((g, i) => (i + 1) + ". " + g.UploadName + " · " + (string.IsNullOrEmpty(g.blueprintId) ? "新建私有 Avatar" : "更新已有 Avatar"))) +
-                "\n\n这一步只打开上传队列。请检查 CAU，然后亲自点击“开始上传”。", "打开 CAU 队列", "取消")) return false;
+            bool disablePlayModeThumbnail = (bool)playModeThumbnail.GetValue(null);
+            string handoffMessage = "仅将勾选的分组按以下顺序加入 CAU（Windows）：\n\n" +
+                string.Join("\n", groups.Select((g, i) => (i + 1) + ". " + g.UploadName + " · " +
+                    (string.IsNullOrEmpty(g.blueprintId) ? "新建私有 Avatar" : "更新已有 Avatar"))) +
+                "\n\n这一步只打开上传队列。请检查 CAU，然后亲自点击“开始上传”。";
+            if (disablePlayModeThumbnail)
+                handoffMessage += "\n\nCAU 当前启用了“默认在运行模式拍摄封面”。继续会关闭此选项，同一 Windows 用户下的其他 Unity 工程也会使用这个设置。";
+            if (!EditorUtility.DisplayDialog("准备交给 CAU", handoffMessage,
+                disablePlayModeThumbnail ? "关闭该选项并打开 CAU" : "打开 CAU 队列", "取消")) return false;
+            if (disablePlayModeThumbnail)
+            {
+                playModeThumbnail.SetValue(null, false);
+                if ((bool)playModeThumbnail.GetValue(null))
+                    throw new InvalidOperationException("CAU 的拍照选项未能关闭，请在 CAU 关闭“默认在运行模式拍摄封面”后重试。");
+            }
             AvatarSplitBuilder.EnsureFolder(AvatarSplitBuilder.Root + "/UploadSettings");
             var settingType = Type("AvatarUploadSetting");
             var changedPlans = new HashSet<AvatarSplitPlan>();
