@@ -1,4 +1,4 @@
-﻿#if UNITY_EDITOR
+#if UNITY_EDITOR
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -101,8 +101,8 @@ namespace Zincat.AvatarSplitTest
                 {
                     var c = AvatarSplitBuilder.Collection(avatar);
                     Assert(c.Entries.Count == 2 && c.PlaceholderOutfit && c.PlaceholderOutfit.transform.IsChildOf(avatar.transform), "保留占位衣服与两个换衣项：" + avatar.name);
-                    Assert(c.GetComponent<ModularAvatarParameters>().parameters[0].defaultValue == 0, "重设参数默认值：" + avatar.name);
-                    Assert(c.Entries.Select(e => e.WearNode.GetComponent<ModularAvatarMenuItem>().Control.value).SequenceEqual(new[] { 0f, 1f }), "换衣参数连续编号：" + avatar.name);
+                    Assert(c.GetComponent<ModularAvatarParameters>() == null && c.ParameterName == "Outfit", "拆分后由 Zincat 写入换衣同步参数：" + avatar.name);
+                    Assert(c.Entries.Select(e => e.WearNode.GetComponent<ModularAvatarMenuItem>().Control.value).SequenceEqual(new[] { 0f, 1f }), "首套保留编号 0 供关闭开关后回退：" + avatar.name);
                     Assert(c.Entries.All(e => e.WearNode.GetComponent<ModularAvatarObjectToggle>().Objects.Count == 3), "互斥开关仅引用本组与占位衣服：" + avatar.name);
                 }
                 Assert(issuesAB.Count == 0 && issuesCD.Count == 0, "正常拆分无残留引用：" + string.Join(";", issuesAB.Concat(issuesCD)));

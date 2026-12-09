@@ -102,7 +102,7 @@ namespace Zincat.Clothing.Editor
             title.style.marginBottom = 6;
             root.Add(title);
             WardrobeDiagnostics.Attach(root, "衣柜", DiagnosticState);
-            var help = new Label("添加衣服，选好默认穿着，再生成换衣菜单。每次只穿一套，分件设置保持不变。");
+            var help = new Label("添加衣服后生成换衣菜单。启动时穿默认衣服，选中其他衣服后互斥切换。");
             help.style.whiteSpace = WhiteSpace.Normal;
             help.style.color = Muted;
             help.style.marginBottom = 10;
@@ -218,7 +218,9 @@ namespace Zincat.Clothing.Editor
             parameterField.style.marginBottom = 5;
             parameterField.RegisterValueChangedCallback(evt => sharedParameter = evt.newValue);
             advanced.Add(parameterField);
-            var parameterHint = new Label("默认正常衣服为 0，其余依次为 1、2……。占位衣服不占用参数值。");
+            var parameterHint = new Label(usePlaceholderOutfit
+                ? "默认衣服使用编号 0，启动时关闭占位衣服。"
+                : "默认衣服使用编号 0，关闭其他换衣开关时会回到它。");
             parameterHint.style.color = Muted;
             parameterHint.style.whiteSpace = WhiteSpace.Normal;
             parameterHint.style.marginBottom = 10;
@@ -454,7 +456,10 @@ namespace Zincat.Clothing.Editor
             var collections = AvatarCollections().Where(group => group.ParameterName == parameterName).ToList();
             if (collections.Count > 1) return false;
             var collection = collections.FirstOrDefault();
-            found = found.OrderBy(slot => slot.GetComponent<ModularAvatarMenuItem>().Control.value).ToList();
+            var recordedOrder = collection?.Entries?.Select(entry => entry?.WearNode).Where(found.Contains).Distinct().ToList();
+            found = (recordedOrder ?? new List<GameObject>()).Concat(found
+                .Where(slot => recordedOrder == null || !recordedOrder.Contains(slot))
+                .OrderBy(slot => slot.GetComponent<ModularAvatarMenuItem>().Control.value)).ToList();
             switchSlots = found;
             sharedParameter = parameterName;
             if (collection != null)
@@ -469,7 +474,7 @@ namespace Zincat.Clothing.Editor
                 slot.transform.parent.GetComponent<WardrobeGeneratedMenu>().ClothingRoot == collection.PlaceholderOutfit);
             // 兼容上一版把占位衣服编入参数的记录；新模式不把它加入可选衣服列表。
             if (placeholderSlot != null) found.Remove(placeholderSlot);
-            // 默认穿着由组记录与 Int=0 决定，不使用 Menu Item 的“默认启用”。
+            // 优先读取分组记录，旧组可用原来的 0 号换衣项恢复首套衣服。
             defaultSlot = found.FirstOrDefault(slot => collection != null &&
                               slot.transform.parent.GetComponent<WardrobeGeneratedMenu>().ClothingRoot ==
                               collection.DefaultOutfit)
@@ -538,7 +543,7 @@ namespace Zincat.Clothing.Editor
                 }) { text = slot == defaultSlot ? "默认穿着" : "设为默认" };
                 choose.style.height = 26;
                 choose.style.minWidth = 78;
-                choose.tooltip = "选择进入游戏时默认穿着的衣服，不影响场景里的衣服显示。";
+                choose.tooltip = "设为启动时穿着的衣服。关闭其他换衣开关时也会回到这套。";
                 choose.style.borderTopLeftRadius = 6;
                 choose.style.borderTopRightRadius = 6;
                 choose.style.borderBottomLeftRadius = 6;
@@ -602,7 +607,7 @@ namespace Zincat.Clothing.Editor
                 group.GetComponents<WardrobeGeneratedSwitch>().Length != 1 ||
                 group.GetComponents<ModularAvatarMenuItem>().Length != 1 ||
                 group.GetComponents<ModularAvatarMenuInstaller>().Length != 1 ||
-                group.GetComponents<ModularAvatarParameters>().Length != 1 ||
+                group.GetComponents<ModularAvatarParameters>().Length > 1 ||
                 group.GetComponents<Component>().Any(component => component == null ||
                     (!(component is Transform) && !(component is WardrobeGeneratedSwitch) &&
                      !(component is ModularAvatarMenuItem) && !(component is ModularAvatarMenuInstaller) &&
@@ -612,9 +617,7 @@ namespace Zincat.Clothing.Editor
             var parameters = group.GetComponent<ModularAvatarParameters>();
             if (menu.Control == null || menu.Control.type != VRCExpressionsMenu.Control.ControlType.SubMenu ||
                 menu.MenuSource != SubmenuSource.Children || menu.menuSource_otherObjectChildren != null ||
-                parameters.parameters == null || parameters.parameters.Count != 1 ||
-                parameters.parameters[0].nameOrPrefix != group.ParameterName ||
-                parameters.parameters[0].syncType != ParameterSyncType.Int)
+                (parameters != null && !WardrobeBatchPlugin.IsLegacyOutfitParameters(group, parameters)))
                 return false;
             var outfitRoots = new HashSet<GameObject>(group.Entries.Select(entry => entry?.OutfitRoot));
             if (outfitRoots.Contains(null) || outfitRoots.Count != members.Count) return false;
@@ -707,12 +710,10 @@ namespace Zincat.Clothing.Editor
                 !group.IsSeparateCollection || group.Entries == null ||
                 group.Entries.Count != members.Count ||
                 group.GetComponent<ModularAvatarMenuItem>() == null ||
-                group.GetComponent<ModularAvatarMenuInstaller>() == null ||
-                group.GetComponent<ModularAvatarParameters>() == null) return false;
+                group.GetComponent<ModularAvatarMenuInstaller>() == null) return false;
 
-            var parameterConfigs = group.GetComponent<ModularAvatarParameters>().parameters;
-            if (parameterConfigs == null || parameterConfigs.Count != 1 ||
-                parameterConfigs[0].nameOrPrefix != group.ParameterName || parameterConfigs[0].syncType != ParameterSyncType.Int)
+            var legacyParameters = group.GetComponent<ModularAvatarParameters>();
+            if (legacyParameters != null && !WardrobeBatchPlugin.IsLegacyOutfitParameters(group, legacyParameters))
                 return false;
 
             var seenWearNodes = new HashSet<GameObject>();
@@ -918,11 +919,9 @@ namespace Zincat.Clothing.Editor
                 EditorUtility.DisplayDialog("参数类型冲突", "角色的这个参数不是 Int 类型，请更换名称或调整原有参数。", "确定");
                 return;
             }
-            int defaultParameterValue = 0;
-            if (declared != null && !Mathf.Approximately(declared.defaultValue, defaultParameterValue))
+            if (declared != null && !Mathf.Approximately(declared.defaultValue, 0))
             {
-                EditorUtility.DisplayDialog("参数默认值冲突", "角色原有的换衣参数默认值不是 " + defaultParameterValue +
-                    "；请更换参数名称，避免默认穿着不一致。", "确定");
+                EditorUtility.DisplayDialog("参数默认值冲突", "角色原有的换衣参数有独立默认值。请更换参数名称，避免启动穿着不一致。", "确定");
                 return;
             }
             if (avatar.GetComponentsInChildren<ModularAvatarParameters>(true).Any(component =>
@@ -1003,7 +1002,6 @@ namespace Zincat.Clothing.Editor
                     };
                     topMenu.label = "";
                     Undo.AddComponent<ModularAvatarMenuInstaller>(collectionObject);
-                    Undo.AddComponent<ModularAvatarParameters>(collectionObject);
                     EditorUtility.SetDirty(topMenu);
                 }
                 else
@@ -1022,24 +1020,13 @@ namespace Zincat.Clothing.Editor
                 // 解除旧动画引用；旧资产保留，避免影响用户自行引用它们的其他功能。
                 collection.GeneratedMotion = null;
                 collection.GeneratedClips = new List<AnimationClip>();
+                var legacyParameters = collection.GetComponent<ModularAvatarParameters>();
+                if (legacyParameters != null && WardrobeBatchPlugin.IsLegacyOutfitParameters(collection, legacyParameters))
+                    Undo.DestroyObjectImmediate(legacyParameters);
                 collection.ParameterName = parameterName;
                 collection.DefaultOutfit = outfitBySlot[defaultSlot];
                 collection.UsesPlaceholderOutfit = usePlaceholderOutfit;
                 collection.PlaceholderOutfit = usePlaceholderOutfit ? placeholderOutfit : null;
-                var parameterComponent = collection.GetComponent<ModularAvatarParameters>();
-                Undo.RecordObject(parameterComponent, "声明 Int 换衣参数");
-                parameterComponent.parameters = new List<ParameterConfig>
-                {
-                    new ParameterConfig
-                    {
-                        nameOrPrefix = parameterName,
-                        syncType = ParameterSyncType.Int,
-                        saved = true,
-                        defaultValue = defaultParameterValue,
-                        hasExplicitDefaultValue = true
-                    }
-                };
-                EditorUtility.SetDirty(parameterComponent);
 
                 if (migratingMovedMenus)
                 {
@@ -1119,6 +1106,7 @@ namespace Zincat.Clothing.Editor
                         Undo.RecordObject(slot, "启用换衣菜单项");
                         slot.SetActive(true);
                     }
+                    // VRChat 关闭 Toggle 后回到 0，首套保留给这一行为。
                     item.Control.value = i;
                     item.automaticValue = false;
                     item.isDefault = false;
@@ -1171,7 +1159,7 @@ namespace Zincat.Clothing.Editor
                 EditorSceneManager.MarkSceneDirty(avatar.gameObject.scene);
                 Undo.CollapseUndoOperations(undoGroup);
                 switchSlots = ordered;
-                defaultSlot = ordered[defaultParameterValue];
+                defaultSlot = ordered[0];
                 sharedParameter = parameterName;
                 loadedCollection = collection;
                 loadedCollectionName = collection.gameObject.name;
@@ -1180,9 +1168,7 @@ namespace Zincat.Clothing.Editor
                 RefreshRows();
                 Selection.activeGameObject = collection.gameObject;
                 EditorGUIUtility.PingObject(collection.gameObject);
-                SetFeedback("已保存 " + ordered.Count + " 套衣服。默认穿着：" + roots[defaultParameterValue].name +
-                    (usePlaceholderOutfit ? "。切换任何衣服时都会关闭占位衣服" : "") +
-                    "。原衣服和分件菜单位置未改变。");
+                SetFeedback("已保存 " + ordered.Count + " 套衣服。默认穿着「" + roots[0].name + "」。");
             }
             catch (Exception error)
             {

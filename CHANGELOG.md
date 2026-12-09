@@ -1,5 +1,11 @@
 # Changes
 
+## 2.13.2
+
+- Update wardrobe outfit parameter generation and default outfit selection during avatar builds.
+- Support legacy outfit parameter configurations when updating wardrobe groups and splitting avatars.
+- Refine generated animator Write Defaults compatibility and update the split self-test.
+
 ## 2.13.1
 
 - Account for Modular Avatar Scale Adjuster when baking meshes for bust measurement.

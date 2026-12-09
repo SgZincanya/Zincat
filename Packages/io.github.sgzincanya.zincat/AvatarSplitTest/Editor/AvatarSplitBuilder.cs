@@ -1,4 +1,4 @@
-﻿#if UNITY_EDITOR
+#if UNITY_EDITOR
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -10,6 +10,7 @@ using UnityEngine.SceneManagement;
 using VRC.Core;
 using VRC.SDK3.Avatars.Components;
 using Zincat.Clothing;
+using Zincat.Clothing.Editor;
 using Object = UnityEngine.Object;
 
 namespace Zincat.AvatarSplitTest
@@ -92,14 +93,9 @@ namespace Zincat.AvatarSplitTest
                 collection.DefaultOutfit = defaultOutfit;
                 collection.GeneratedMotion = null;
                 collection.GeneratedClips.Clear();
-                var parameters = collection.GetComponent<ModularAvatarParameters>();
-                if (!parameters || parameters.parameters == null) throw new InvalidOperationException("总菜单缺少 MA 参数声明。");
-                int parameterIndex = parameters.parameters.FindIndex(p => p.nameOrPrefix == collection.ParameterName && !p.isPrefix);
-                if (parameterIndex < 0) throw new InvalidOperationException("未找到总菜单的换衣参数。");
-                var parameter = parameters.parameters[parameterIndex];
-                parameter.defaultValue = 0;
-                parameter.hasExplicitDefaultValue = true;
-                parameters.parameters[parameterIndex] = parameter;
+                var legacyParameters = collection.GetComponent<ModularAvatarParameters>();
+                if (legacyParameters != null && WardrobeBatchPlugin.IsLegacyOutfitParameters(collection, legacyParameters))
+                    Object.DestroyImmediate(legacyParameters);
                 for (int i = 0; i < entries.Count; i++)
                 {
                     var entry = entries[i];
@@ -107,6 +103,7 @@ namespace Zincat.AvatarSplitTest
                     var toggle = entry.WearNode.GetComponent<ModularAvatarObjectToggle>();
                     if (!item || item.Control == null || !toggle) throw new InvalidOperationException("保留衣服缺少换衣按钮或开关。");
                     item.Control.value = i;
+                    item.isDefault = false;
                     item.Control.parameter = new VRC.SDK3.Avatars.ScriptableObjects.VRCExpressionsMenu.Control.Parameter { name = collection.ParameterName };
                     item.automaticValue = false;
                     toggle.Objects = entries.Select(e => new ToggledObject { Object = new AvatarObjectReference(e.OutfitRoot), Active = e == entry }).ToList();

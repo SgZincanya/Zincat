@@ -4,9 +4,11 @@ using System.Collections.Generic;
 using System.Linq;
 using nadena.dev.modular_avatar.core;
 using nadena.dev.ndmf;
+using UnityEditor;
 using UnityEditor.Animations;
 using UnityEngine;
 using VRC.SDK3.Avatars.Components;
+using VRC.SDK3.Avatars.ScriptableObjects;
 
 [assembly: ExportsPlugin(typeof(Zincat.Clothing.Editor.WardrobeBatchPlugin))]
 [assembly: ExportsPlugin(typeof(Zincat.Clothing.Editor.WardrobePhysBoneBuildPlugin))]
@@ -45,11 +47,84 @@ namespace Zincat.Clothing.Editor
         protected override void Configure()
         {
             InPhase(BuildPhase.Resolving).BeforePlugin("nadena.dev.modular-avatar")
+                .Run("写入换衣同步参数", PrepareOutfitParameters);
+            InPhase(BuildPhase.Resolving).BeforePlugin("nadena.dev.modular-avatar")
                 .Run("生成分件批量控制", context =>
                 {
                     foreach (var marker in context.AvatarRootObject.GetComponentsInChildren<WardrobeGeneratedMenu>(true))
                         Prepare(marker);
                 });
+        }
+
+        internal static bool IsLegacyOutfitParameters(WardrobeGeneratedSwitch group, ModularAvatarParameters parameters)
+        {
+            return parameters.parameters?.Count == 1 && parameters.parameters[0].nameOrPrefix == group.ParameterName &&
+                !parameters.parameters[0].isPrefix && parameters.parameters[0].syncType == ParameterSyncType.Int;
+        }
+
+        private static void PrepareOutfitParameters(BuildContext context)
+        {
+            var avatar = context.AvatarRootObject;
+            var descriptor = avatar.GetComponent<VRCAvatarDescriptor>();
+            if (descriptor == null) return;
+            VRCExpressionParameters generatedParameters = null;
+            foreach (var group in avatar.GetComponentsInChildren<WardrobeGeneratedSwitch>(true))
+            {
+                if (!group.enabled || !group.gameObject.activeSelf || group.AvatarRoot != avatar || !group.IsSeparateCollection ||
+                    !group.DirectOutfitToggles || group.UsesMergeMotion || string.IsNullOrEmpty(group.ParameterName) ||
+                    group.Entries == null || group.Entries.Count == 0) continue;
+
+                var items = group.Entries.Select(entry => entry?.WearNode != null && entry.WearNode.transform.IsChildOf(avatar.transform)
+                    ? entry.WearNode.GetComponent<ModularAvatarMenuItem>() : null).ToArray();
+                if (items.Any(item => item == null || item.Control?.parameter?.name != group.ParameterName || item.automaticValue))
+                    continue;
+
+                var legacyParameters = group.GetComponent<ModularAvatarParameters>();
+                if (legacyParameters != null && IsLegacyOutfitParameters(group, legacyParameters))
+                    UnityEngine.Object.DestroyImmediate(legacyParameters);
+
+                var defaultIndex = group.Entries.FindIndex(entry => entry.OutfitRoot == group.DefaultOutfit);
+                var defaultItem = items[Math.Max(0, defaultIndex)];
+                var previousZero = items.FirstOrDefault(item => item.Control.value == 0);
+                if (previousZero != null && previousZero != defaultItem)
+                    previousZero.Control.value = defaultItem.Control.value;
+                defaultItem.Control.value = 0;
+                foreach (var item in items) item.isDefault = item == defaultItem;
+
+                if (generatedParameters == null)
+                {
+                    var original = descriptor.expressionParameters;
+                    if (original == null)
+                    {
+                        const string sdkDefaults = "Packages/com.vrchat.avatars/Samples/AV3 Demo Assets/Expressions Menu/DefaultExpressionParameters.asset";
+                        original = AssetDatabase.LoadAssetAtPath<VRCExpressionParameters>(sdkDefaults);
+                    }
+                    generatedParameters = original != null ? UnityEngine.Object.Instantiate(original) :
+                        ScriptableObject.CreateInstance<VRCExpressionParameters>();
+                    descriptor.expressionParameters = generatedParameters;
+                    context.AssetSaver.SaveAsset(generatedParameters);
+                }
+
+                var parameters = generatedParameters.parameters ?? Array.Empty<VRCExpressionParameters.Parameter>();
+                var parameter = parameters.FirstOrDefault(candidate => candidate != null && candidate.name == group.ParameterName);
+                if (parameter == null)
+                {
+                    parameter = new VRCExpressionParameters.Parameter { name = group.ParameterName, valueType = VRCExpressionParameters.ValueType.Int };
+                    generatedParameters.parameters = parameters.Append(parameter).ToArray();
+                }
+                else if (parameter.valueType != VRCExpressionParameters.ValueType.Int)
+                    throw new InvalidOperationException($"衣柜参数「{group.ParameterName}」与现有非 Int 参数重名。");
+
+                parameter.networkSynced = true;
+                parameter.saved = items.Any(item => item.isSaved);
+                parameter.defaultValue = 0;
+
+                var placeholder = group.PlaceholderOutfit;
+                if (group.UsesPlaceholderOutfit && placeholder != null && placeholder.transform.IsChildOf(avatar.transform) &&
+                    group.Entries.All(entry => entry.OutfitRoot != placeholder &&
+                        (entry.OutfitRoot == null || !entry.OutfitRoot.transform.IsChildOf(placeholder.transform))))
+                    placeholder.SetActive(false);
+            }
         }
 
         public static void Prepare(WardrobeGeneratedMenu marker)
@@ -62,6 +137,7 @@ namespace Zincat.Clothing.Editor
             merge.animator = controller;
             merge.layerType = VRCAvatarDescriptor.AnimLayerType.FX;
             merge.pathMode = MergeAnimatorPathMode.Absolute;
+            merge.matchAvatarWriteDefaults = true;
         }
 
         public static AnimatorController BuildController(WardrobeGeneratedMenu marker)
