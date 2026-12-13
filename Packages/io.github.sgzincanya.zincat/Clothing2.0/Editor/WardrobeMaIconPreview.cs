@@ -207,7 +207,7 @@ namespace Zincat.Clothing.Editor
                         string local = string.IsNullOrWhiteSpace(binding.LocalBlendshape) ? binding.Blendshape : binding.LocalBlendshape;
                         if (source == null || source.sharedMesh == null || renderer.sharedMesh == null || string.IsNullOrWhiteSpace(local) || string.IsNullOrWhiteSpace(binding.Blendshape) ||
                             renderer.sharedMesh.GetBlendShapeIndex(local) < 0 || source.sharedMesh.GetBlendShapeIndex(binding.Blendshape) < 0) continue;
-                        links[(renderer, local)] = (source, binding.Blendshape, binding.RemapCurve);
+                        links[(renderer, local)] = (source, binding.Blendshape, Member(binding, "RemapCurve") as AnimationCurve);
                         if (dependencies.Add(source)) queue.Enqueue(source);
                     }
                 }
@@ -251,6 +251,7 @@ namespace Zincat.Clothing.Editor
 
         private static object Member(object obj, string name)
         {
+            if (obj == null) return null;
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
             return obj.GetType().GetField(name, flags)?.GetValue(obj) ?? obj.GetType().GetProperty(name, flags)?.GetValue(obj);
         }
@@ -279,24 +280,55 @@ namespace Zincat.Clothing.Editor
                 var properties = (System.Collections.IDictionary)Member(result, "Shapes");
                 foreach (var property in properties.Values)
                 {
-                    var target = Member(property, "TargetProp");
-                    if (!(Member(target, "TargetObject") is Renderer renderer) || !selected.Contains(renderer)) continue;
-                    var proxy = Resolve(renderer); if (proxy == renderer) continue;
-                    var name = (string)Member(target, "PropertyName");
-                    var rules = ((System.Collections.IEnumerable)Member(property, "actionGroups")).Cast<object>();
-                    var active = rules.LastOrDefault(r => (bool)Member(r, "InitiallyActive"));
-                    var value = active == null ? null : Member(active, "Value");
-                    if (name.StartsWith("blendShape.", StringComparison.Ordinal) && proxy is SkinnedMeshRenderer skin && renderer is SkinnedMeshRenderer original)
+                    // MA 1.18 exposes TargetProp/Value. MA 1.19 uses semantic keys and typed actions.
+                    var target = Member(property, "TargetKey") ?? Member(property, "TargetProp");
+                    var renderer = (Member(target, "Renderer") ?? Member(target, "TargetObject")) as Renderer;
+                    if (renderer == null || !selected.Contains(renderer)) continue;
+                    var proxy = Resolve(renderer);
+                    if (proxy == renderer || proxy == null) continue;
+
+                    const string shapePrefix = "blendShape.";
+                    const string materialPrefix = "m_Materials.Array.data[";
+                    var name = Member(target, "PropertyName") as string;
+                    string shape = null;
+                    int materialIndex = -1;
+                    switch (target.GetType().Name)
                     {
-                        string shape = name.Substring("blendShape.".Length); int index = skin.sharedMesh.GetBlendShapeIndex(shape), sourceIndex = original.sharedMesh.GetBlendShapeIndex(shape);
+                        case "ShapeKeyTarget":
+                            shape = Member(target, "ShapeName") as string;
+                            break;
+                        case "MaterialSlotTarget":
+                            if (Member(target, "MaterialIndex") is int index) materialIndex = index;
+                            break;
+                        default:
+                            if (name?.StartsWith(shapePrefix, StringComparison.Ordinal) == true)
+                                shape = name.Substring(shapePrefix.Length);
+                            if (name?.StartsWith(materialPrefix, StringComparison.Ordinal) == true && name.EndsWith("]", StringComparison.Ordinal) &&
+                                int.TryParse(name.Substring(materialPrefix.Length, name.Length - materialPrefix.Length - 1), out int slot))
+                                materialIndex = slot;
+                            break;
+                    }
+                    if (shape == null && materialIndex < 0) continue;
+                    var rules = Member(property, "actionGroups") as System.Collections.IEnumerable;
+                    var active = rules?.Cast<object>().LastOrDefault(rule => Member(rule, "InitiallyActive") is true);
+                    var action = Member(active, "Action");
+                    var value = action == null ? Member(active, "Value") : Member(action, "Value") ?? Member(action, "Material");
+
+                    if (shape != null && proxy is SkinnedMeshRenderer skin && renderer is SkinnedMeshRenderer original &&
+                        skin.sharedMesh != null && original.sharedMesh != null)
+                    {
+                        int index = skin.sharedMesh.GetBlendShapeIndex(shape), sourceIndex = original.sharedMesh.GetBlendShapeIndex(shape);
                         if (index >= 0 && sourceIndex >= 0) skin.SetBlendShapeWeight(index, value is float weight ? Mathf.Clamp(weight, 0, 100) : original.GetBlendShapeWeight(sourceIndex));
                     }
-                    const string prefix = "m_Materials.Array.data[";
-                    if (name.StartsWith(prefix, StringComparison.Ordinal))
+                    if (materialIndex >= 0)
                     {
-                        int index = int.Parse(name.Substring(prefix.Length, name.IndexOf(']') - prefix.Length)); var mats = proxy.sharedMaterials;
-                        if (index >= 0 && index < mats.Length && index < renderer.sharedMaterials.Length)
-                        { mats[index] = value is Material mat ? mat : renderer.sharedMaterials[index]; proxy.sharedMaterials = mats; }
+                        var materials = proxy.sharedMaterials;
+                        var source = renderer.sharedMaterials;
+                        if (materialIndex < materials.Length && materialIndex < source.Length)
+                        {
+                            materials[materialIndex] = value is Material material ? material : source[materialIndex];
+                            proxy.sharedMaterials = materials;
+                        }
                     }
                 }
             }

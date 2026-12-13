@@ -1,5 +1,10 @@
 # Changes
 
+## 2.13.4
+
+- Support both legacy and newer Modular Avatar shape and material actions in wardrobe icon previews.
+- Handle optional blendshape remap curves and missing preview reflection members safely.
+
 ## 2.13.3
 
 - Preserve Modular Avatar MMD padding layers through upload cleanup and correct generated FX layer ordering.
